@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="ui-version" content="132-r2-2026120301">
+<meta name="ui-version" content="132-r2-2026120302">
 
 <meta name="viewport"
 content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
@@ -14,7 +14,7 @@ content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable
 href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
 
 <script>
-const APP_REVISION = 2026120301;
+const APP_REVISION = 2026120302;
 let versionCheckAt = 0;
 async function checkAppVersion(){
     if(location.protocol === "file:" || document.hidden || Date.now() - versionCheckAt < 60000) return;
@@ -944,7 +944,7 @@ body{
 
 </style>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+
 <script src="https://cdn.jsdelivr.net/npm/page-flip/dist/js/page-flip.browser.min.js"></script>
 </head>
 
@@ -1360,11 +1360,18 @@ const requestedPage = Number(new URLSearchParams(location.search).get("page"));
 const initialPageIndex = Number.isInteger(requestedPage) && requestedPage >= 1 && requestedPage <= pages.length
     ? requestedPage - 1 : 0;
 
-const SUPABASE_URL = "https://tbozucbxbevwaylizwkq.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_phnt6OibXp3WITDvB7nceQ_loYXfad_";
-
-const sbClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
+const D1_TOKEN_KEY = "sch_132_d1_token";
+let d1Token = "";
+let d1Expires = 0;
+function clearD1Token(){
+    d1Token = ""; d1Expires = 0;
+    try { localStorage.removeItem(D1_TOKEN_KEY); } catch {}
+}
+function saveD1Token(data){
+    if(!/^[a-f0-9]{64}$/.test(data.token) || !Number.isFinite(data.expires_at)) throw new Error("Invalid session");
+    d1Token = data.token; d1Expires = data.expires_at;
+    try { localStorage.setItem(D1_TOKEN_KEY, JSON.stringify({token:d1Token, expires_at:d1Expires})); } catch {}
+}
 function originalPageNumber(item){
     const number = Number(item.name.match(/^(\d+)/)[1]);
     return number === 6 ? null : (number < 6 ? number : number - 1);
@@ -1383,24 +1390,25 @@ function memoKeyForPage(index){
     return original === null ? "memo_132_inserted_20260831_006" : `memo_${original - 1}`;
 }
 
-// 비공개 R2 이미지: 직원 권한은 Worker가 Supabase에서 검증합니다.
+// 비공개 R2 이미지: Worker가 D1 세션과 직원 권한을 검증합니다.
 const R2_WORKER_URL = "https://nursing-guide-api.sabaha0506.workers.dev";
 const signedUrlCache = new Map();
 const pendingAssetRequests = new Map();
 const IMAGE_MEMORY_TTL = 10 * 60 * 1000;
 async function fetchImageBlobUrl(item){
+    if(!d1Token || d1Expires <= Date.now()) throw new Error("로그인 확인 필요");
     const path = assetPath(item);
     const cached = signedUrlCache.get(path);
     if(cached && cached.expiresAt > Date.now()) return cached.url;
     if(pendingAssetRequests.has(path)) return pendingAssetRequests.get(path);
     const task = (async () => {
-        const {data, error} = await sbClient.auth.getSession();
-        if(error || !data.session?.access_token) throw new Error("로그인 확인 필요");
+        const token = d1Token;
         const url = R2_WORKER_URL + "/" + path.split("/").map(encodeURIComponent).join("/");
         const response = await fetch(url, {
-            headers: {Authorization: "Bearer " + data.session.access_token},
+            headers: {Authorization: "Bearer " + token},
             cache: "no-store", signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(20000) : undefined
         });
+        if(response.status === 401 || response.status === 403){ clearD1Token(); location.reload(); throw new Error("세션 만료"); }
         if(!response.ok) throw new Error("이미지 요청 실패: " + response.status);
         const blob = await response.blob();
         if(!blob.type.startsWith("image/") || !blob.size) throw new Error("잘못된 이미지 응답");
@@ -1452,7 +1460,7 @@ function showImageRetry(imgEl, item){
 }
 
 function loadImgEl(imgEl, item){
-    if(!imgEl || !item) return Promise.resolve(false);
+    if(!imgEl || !item || !d1Token) return Promise.resolve(false);
     if(imgEl.dataset.loaded === "1") return Promise.resolve(true);
     if(pendingImageLoads.has(imgEl)) return pendingImageLoads.get(imgEl);
     const pending = (async () => {
@@ -1579,164 +1587,62 @@ function getClientEnvironment(){
     };
 }
 
-async function recordSuccessfulAccess(name, empId, dept){
-    try {
-        const environment = getClientEnvironment();
-        const { data: sessionData, error: sessionError } = await sbClient.auth.getSession();
-        if(sessionError) throw sessionError;
-        if(!sessionData.session || !sessionData.session.user){
-            throw new Error("익명 로그인 세션을 확인할 수 없습니다.");
-        }
-
-        const { data: logged, error } = await sbClient.rpc("log_successful_access", {
-            p_employee_name: name,
-            p_employee_id: String(empId),
-            p_department: dept,
-            p_site_name: ACCESS_LOG_SITE_NAME,
-            p_device_type: environment.deviceType,
-            p_browser_name: environment.browserName,
-            p_is_installed_app: environment.isInstalledApp
-        });
-
-        if(error) throw error;
-        if(logged !== true){
-            throw new Error("접속 기록이 승인되지 않았습니다.");
-        }
-        return true;
-    } catch(err){
-        console.warn("접속 기록 저장 실패:", err);
-        return false;
-    }
-}
-
-async function initAuthAndBoot(){
-    const authLoading = document.getElementById("authLoading");
-    const authGate = document.getElementById("authGate");
-
-    try {
-        const { data: sessionData } = await sbClient.auth.getSession();
-        if(!sessionData.session){
-            await sbClient.auth.signInAnonymously();
-        }
-    } catch(err){
-        console.error("세션 초기화 실패:", err);
-    }
-
-    const savedIdentity = getStoredAccessIdentity();
-    if(!savedIdentity){
-        authLoading.classList.add("hidden");
-        authGate.classList.add("show");
-        return;
-    }
-
-    try {
-        const { data, error } = await sbClient.rpc("verify_employee", {
-            p_name: savedIdentity.name,
-            p_emp_id: String(savedIdentity.employeeId),
-            p_dept: savedIdentity.department
-        });
-
-        if(error) throw error;
-
-        if(data !== "ok"){
-            clearAccessIdentity();
-            authLoading.classList.add("hidden");
-            authGate.classList.add("show");
-            return;
-        }
-
-        if(!wasAccessLoggedThisSession()){
-            const logged = await recordSuccessfulAccess(
-                savedIdentity.name,
-                savedIdentity.employeeId,
-                savedIdentity.department
-            );
-            if(logged) markAccessLoggedThisSession();
-        }
-    } catch(err){
-        console.error("직원 명단 자동 확인 실패:", err);
-        authLoading.classList.add("hidden");
-        authGate.classList.add("show");
-        return;
-    }
-
+async function openD1Reader(){
     const readerImgs = book.querySelectorAll(".page img");
-
-    try {
-        await loadImgEl(readerImgs[0], pages[0]);
-        if(readerImgs[0].dataset.loaded !== "1"){
-            throw new Error("access-denied");
-        }
-        for(let i = Math.max(1, initialPageIndex - 1); i <= Math.min(pages.length - 1, initialPageIndex + 2); i++){
-            loadImgEl(readerImgs[i], pages[i]);
-        }
-        authLoading.classList.add("hidden");
-    } catch(err){
-        authLoading.classList.add("hidden");
-        authGate.classList.add("show");
+    if(!await loadImgEl(readerImgs[0], pages[0])) throw new Error("이미지 접근 확인 실패");
+    document.getElementById("authLoading").classList.add("hidden");
+    document.getElementById("authGate").classList.remove("show");
+    for(let i = Math.max(1, initialPageIndex - 1); i <= Math.min(pages.length - 1, initialPageIndex + 2); i++){
+        loadImgEl(readerImgs[i], pages[i]);
     }
 }
-
+async function initAuthAndBoot(){
+    try {
+        const saved = JSON.parse(localStorage.getItem(D1_TOKEN_KEY) || "null");
+        if(saved && /^[a-f0-9]{64}$/.test(saved.token) && saved.expires_at > Date.now()){
+            const response = await fetch(R2_WORKER_URL + "/session", {headers:{Authorization:"Bearer " + saved.token}, cache:"no-store"});
+            if(response.ok){
+                const data = await response.json();
+                if(data.result === "ok"){
+                    saveD1Token({token:saved.token, expires_at:data.expires_at});
+                    await openD1Reader();
+                    return;
+                }
+            }
+        }
+    } catch(err){ console.warn("세션 확인 실패:", err); }
+    clearD1Token();
+    document.getElementById("authLoading").classList.add("hidden");
+    document.getElementById("authGate").classList.add("show");
+}
 const authFormEl = document.getElementById("authForm");
 if(authFormEl){
     authFormEl.addEventListener("submit", async function(e){
         e.preventDefault();
-
         const errEl = document.getElementById("authError");
         const btn = document.getElementById("authSubmitBtn");
         const name = document.getElementById("authName").value.trim();
         const empId = document.getElementById("authEmpId").value.trim();
         const dept = document.getElementById("authDept").value.trim();
-
         errEl.textContent = "";
-
-        if(!name || !empId || !dept){
-            errEl.textContent = "성명·사번·소속을 모두 입력해주세요.";
-            return;
-        }
-
-        btn.disabled = true;
-        btn.textContent = "확인 중...";
-
+        if(!name || !empId || !dept){ errEl.textContent = "성명·사번·소속을 모두 입력해주세요."; return; }
+        btn.disabled = true; btn.textContent = "확인 중...";
         try {
-            const { data: sessionData } = await sbClient.auth.getSession();
-            if(!sessionData.session){
-                const signInRes = await sbClient.auth.signInAnonymously();
-                if(signInRes.error) throw signInRes.error;
-            }
-
-            const { data, error } = await sbClient.rpc("verify_employee", {
-                p_name: name,
-                p_emp_id: empId,
-                p_dept: dept
+            const info = getClientEnvironment();
+            const response = await fetch(R2_WORKER_URL + "/login", {
+                method:"POST", headers:{"Content-Type":"application/json"}, cache:"no-store",
+                body:JSON.stringify({name, emp_id:empId, dept, device_type:info.deviceType, browser_name:info.browserName, is_installed_app:info.isInstalledApp})
             });
-
-            if(error) throw error;
-
-            if(data === "ok"){
-                const logged = await recordSuccessfulAccess(name, empId, dept);
-                saveAccessIdentity(name, empId, dept);
-                if(logged) markAccessLoggedThisSession();
-                const readerImgs = book.querySelectorAll(".page img");
-                if(!await loadImgEl(readerImgs[0], pages[0])) throw new Error("이미지 접근 확인 실패");
-                document.getElementById("authGate").classList.remove("show");
-                for(let i = Math.max(1, initialPageIndex - 1); i <= Math.min(pages.length - 1, initialPageIndex + 2); i++){
-                    loadImgEl(readerImgs[i], pages[i]);
-                }
-            } else if(data === "inactive"){
-                errEl.textContent = "등록되지 않은 사용자입니다. 관리자에게 문의해주세요.";
-            } else if(data === "not_found"){
-                errEl.textContent = "입력하신 정보와 일치하는 직원을 찾을 수 없습니다. 성명·사번·소속을 확인해주세요.";
-            } else {
-                errEl.textContent = "로그인에 실패했습니다. 다시 시도해주세요.";
-            }
-        } catch(err){
-            console.error(err);
-            errEl.textContent = "오류가 발생했습니다. 잠시 후 다시 시도해주세요.";
-        } finally {
-            btn.disabled = false;
-            btn.textContent = "확인";
-        }
+            if(response.status === 429){ errEl.textContent = "로그인 시도가 많습니다. 15분 후 다시 시도해주세요."; return; }
+            if(response.status === 403 || response.status === 400){ errEl.textContent = "직원 정보 또는 병동 열람 권한을 확인해주세요."; return; }
+            if(!response.ok) throw new Error("인증 서버 오류: " + response.status);
+            const data = await response.json();
+            if(data.result !== "ok") throw new Error("로그인 실패");
+            saveD1Token(data);
+            saveAccessIdentity(name, empId, dept);
+            try { await openD1Reader(); } catch(err){ errEl.textContent = "로그인은 성공했지만 이미지 열람에 실패했습니다. 새로고침해주세요."; console.error(err); }
+        } catch(err){ console.error(err); errEl.textContent = "로그인 서버 오류가 발생했습니다. 잠시 후 다시 시도해주세요."; }
+        finally { btn.disabled = false; btn.textContent = "확인"; }
     });
 }
 
