@@ -14,7 +14,7 @@ content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable
 href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css">
 
 <script>
-const APP_REVISION = 2026120302;
+const APP_REVISION = 2026120303;
 let versionCheckAt = 0;
 async function checkAppVersion(){
     if(location.protocol === "file:" || document.hidden || Date.now() - versionCheckAt < 60000) return;
@@ -1378,11 +1378,7 @@ function originalPageNumber(item){
 }
 
 function assetPath(item){
-    const original = originalPageNumber(item);
-    if(original === null) return "ebook1/006_inserted_20260831.JPG";
-    const folder = original <= 100 ? "ebook1" : "ebook2";
-    const ext = item.name.slice(item.name.lastIndexOf("."));
-    return `${folder}/${String(original).padStart(3, "0")}${ext}`;
+    return `${item.folder}/${item.name}`;
 }
 
 function memoKeyForPage(index){
@@ -3443,4 +3439,3 @@ if(
 
 
 
-0
